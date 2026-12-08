@@ -16,7 +16,7 @@ pg19 = ["pgrx/pg19", "pgrx-tests/pg19"]
 pg_test = []
 
 [dependencies]
-pgrx = "=0.20.1"
+pgrx = { version = "=0.20.1", features = ["unsafe-postgres"] }
 graphql-parser = "0.4"
 serde = { version = "1.0", features = ["rc"] }
 serde_json = "1.0"
