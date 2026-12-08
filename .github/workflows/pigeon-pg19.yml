@@ -1,0 +1,92 @@
+# [pigeon] Test this fork against Pigeon's PostgreSQL 19 (caredai/neon-postgres,
+# branch REL_19_STABLE_neon). Neon's PostgreSQL sets FMGR_ABI_EXTRA to
+# "Neon Postgres", so pgrx needs its `unsafe-postgres` feature to build
+# against it; Cargo.toml enables it on the pgrx dependency.
+name: pigeon-pg19
+
+on:
+  pull_request:
+  push:
+    branches: [pg19]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PGRX_VERSION: 0.20.1
+  PG_REF: REL_19_STABLE_neon
+  PG_PREFIX: ${{ github.workspace }}/pg_install/v19
+
+jobs:
+  test:
+    name: cargo pgrx test pg19
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: ext
+
+      - name: Checkout PostgreSQL 19 (neon-postgres)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: caredai/neon-postgres
+          ref: ${{ env.PG_REF }}
+          path: neon-postgres
+          # caredai/neon-postgres may be private: set NEON_POSTGRES_TOKEN to a
+          # read-only token in that case.
+          token: ${{ secrets.NEON_POSTGRES_TOKEN || github.token }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bison flex pkg-config \
+            libreadline-dev zlib1g-dev libssl-dev libicu-dev libseccomp-dev \
+            libclang-dev clang
+
+      - name: Resolve PostgreSQL revision
+        id: pg-rev
+        run: echo "rev=$(git -C neon-postgres rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache PostgreSQL build
+        id: pg-cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: pg_install/v19
+          key: pg19-${{ runner.os }}-${{ runner.arch }}-${{ steps.pg-rev.outputs.rev }}
+
+      - name: Build PostgreSQL 19
+        if: steps.pg-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p build-pg && cd build-pg
+          ../neon-postgres/configure --prefix="$PG_PREFIX" \
+            --enable-debug --enable-cassert --enable-depend \
+            --with-openssl --with-libseccomp --with-icu
+          make -j"$(nproc)" -s
+          make -s install
+          # test/sql uses citext.
+          make -C contrib/citext -s install
+
+      - name: Install Rust and cargo-pgrx
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install --locked cargo-pgrx --version "$PGRX_VERSION"
+          cargo pgrx init --pg19="$PG_PREFIX/bin/pg_config"
+
+      - name: cargo pgrx test pg19
+        working-directory: ext
+        run: |
+          # pgrx-tests needs USER to pick the database superuser.
+          export USER="${USER:-$(id -un)}"
+          cargo pgrx test pg19
+
+      # Upstream's own CI (`.ci/docker-compose.yml`) runs the pg_regress suite
+      # in test/ through bin/installcheck; run it against PG 19 as well.
+      - name: Install the extension and run installcheck
+        working-directory: ext
+        run: |
+          cargo pgrx install --release --pg-config "$PG_PREFIX/bin/pg_config" \
+            --no-default-features --features pg19
+          PATH="$PG_PREFIX/bin:$PATH" ./bin/installcheck
